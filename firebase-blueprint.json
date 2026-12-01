@@ -1,0 +1,190 @@
+{
+  "entities": {
+    "Playlist": {
+      "title": "Playlist",
+      "description": "Custom user-authored music playlist stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Playlist display name (1 to 80 characters)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional playlist description (up to 240 characters)."
+        },
+        "coverUrl": {
+          "type": "string",
+          "description": "Optional cover artwork URL (up to 500 characters)."
+        },
+        "trackCount": {
+          "type": "integer",
+          "description": "Number of tracks in the playlist."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "name", "trackCount", "createdAt", "updatedAt"]
+    },
+    "PlaylistTrack": {
+      "title": "PlaylistTrack",
+      "description": "A YouTube audio track saved inside a custom playlist.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "videoId": {
+          "type": "string",
+          "description": "YouTube video identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Artist or channel name."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Optional track artwork URL."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Track duration in seconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when added (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "videoId", "title", "artist", "durationSeconds", "createdAt", "updatedAt"]
+    },
+    "FavoriteTrack": {
+      "title": "FavoriteTrack",
+      "description": "A user's liked/favorite track.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "videoId": {
+          "type": "string",
+          "description": "YouTube video identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Artist or channel name."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Optional track artwork URL."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Track duration in seconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when favorited (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "videoId", "title", "artist", "durationSeconds", "createdAt", "updatedAt"]
+    },
+    "HistoryTrack": {
+      "title": "HistoryTrack",
+      "description": "Recently played track record with play counter.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "videoId": {
+          "type": "string",
+          "description": "YouTube video identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Artist or channel name."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Optional track artwork URL."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Track duration in seconds."
+        },
+        "playCount": {
+          "type": "integer",
+          "description": "Total play count (>= 1)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "First played server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Most recent played server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "videoId", "title", "artist", "durationSeconds", "playCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "User-owned custom playlists."
+    },
+    "/users/{userId}/playlists/{playlistId}/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/PlaylistTrack" },
+      "description": "Tracks saved inside a specific user playlist."
+    },
+    "/users/{userId}/favorites/{trackId}": {
+      "schema": { "$ref": "#/entities/FavoriteTrack" },
+      "description": "User's favorite/liked tracks."
+    },
+    "/users/{userId}/history/{trackId}": {
+      "schema": { "$ref": "#/entities/HistoryTrack" },
+      "description": "User's listening history."
+    }
+  }
+}
