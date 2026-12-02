@@ -30,8 +30,11 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -43,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -348,6 +352,34 @@ private fun FavoritesTabContent(
                     ),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    item(key = "fav_controls") {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Button(
+                                onClick = { onPlayTrack(tracks.first(), tracks) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Reproducir (${tracks.size})")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val shuffled = tracks.shuffled()
+                                    onPlayTrack(shuffled.first(), shuffled)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Aleatorio")
+                            }
+                        }
+                    }
                     items(tracks, key = { "fav_${it.videoId}" }) { track ->
                         TrackRowItem(
                             track = track,
@@ -395,6 +427,7 @@ private fun DownloadsTabContent(
     val completedTracks = downloads
         .filter { it.status == DownloadStatus.COMPLETED.name }
         .map { it.toTrack() }
+    val failedDownloads = downloads.filter { it.status == DownloadStatus.FAILED.name }
     val totalMb = downloads.sumOf { it.fileSizeBytes } / (1024.0 * 1024.0)
 
     LazyColumn(
@@ -413,28 +446,43 @@ private fun DownloadsTabContent(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = "${completedTracks.size} pistas disponibles sin conexión",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = String.format("Espacio usado: %.1f MB", totalMb),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${completedTracks.size} pistas disponibles sin conexión",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = String.format("Espacio usado: %.1f MB", totalMb),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (completedTracks.isNotEmpty()) {
+                            Button(onClick = { onPlayTrack(completedTracks.first(), completedTracks) }) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Reproducir")
+                            }
+                        }
                     }
-                    if (completedTracks.isNotEmpty()) {
-                        Button(onClick = { onPlayTrack(completedTracks.first(), completedTracks) }) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Reproducir")
+                    if (failedDownloads.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                failedDownloads.forEach { onDownloadTrack(it.toTrack()) }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Reintentar ${failedDownloads.size} descargas fallidas")
                         }
                     }
                 }
@@ -501,6 +549,34 @@ private fun HistoryTabContent(
                     ),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    item(key = "history_controls") {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Button(
+                                onClick = { onPlayTrack(tracks.first(), tracks) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Reproducir (${tracks.size})")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val shuffled = tracks.shuffled()
+                                    onPlayTrack(shuffled.first(), shuffled)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Aleatorio")
+                            }
+                        }
+                    }
                     items(tracks, key = { "hist_${it.videoId}" }) { track ->
                         TrackRowItem(
                             track = track,
@@ -544,6 +620,36 @@ fun PlaylistDetailScreen(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("¿Eliminar lista?") },
+            text = {
+                Text("Se eliminará \"${playlist.name}\" de tu biblioteca. Esta acción no se puede deshacer.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeletePlaylist()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
 
     if (showEditDialog) {
         CreateOrEditPlaylistDialog(
@@ -604,7 +710,7 @@ fun PlaylistDetailScreen(
                             leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
                             onClick = {
                                 menuOpen = false
-                                onDeletePlaylist()
+                                showDeleteConfirm = true
                             }
                         )
                     }

@@ -33,6 +33,11 @@ sealed interface StreamExtractionResult {
     data class NetworkError(val message: String) : StreamExtractionResult
 }
 
+data class SearchPageResult(
+    val tracks: List<Track>,
+    val continuationToken: String? = null
+)
+
 data class SyncedLyricLine(
     val timestampMs: Long,
     val text: String

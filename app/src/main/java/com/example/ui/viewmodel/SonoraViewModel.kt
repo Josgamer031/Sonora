@@ -71,6 +71,17 @@ class SonoraViewModel(
     private val _searchResultsState = MutableStateFlow<UiState<List<Track>>>(UiState.Success(emptyList()))
     val searchResultsState: StateFlow<UiState<List<Track>>> = _searchResultsState.asStateFlow()
 
+    private val _searchContinuation = MutableStateFlow<String?>(null)
+    private val _isLoadingMoreSearch = MutableStateFlow(false)
+    val isLoadingMoreSearch: StateFlow<Boolean> = _isLoadingMoreSearch.asStateFlow()
+    val hasMoreSearchResults: StateFlow<Boolean> = _searchContinuation
+        .map { !it.isNullOrBlank() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = false
+        )
+
     private val _activePlaylistId = MutableStateFlow<String?>(null)
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -217,7 +228,7 @@ class SonoraViewModel(
         moodJob = viewModelScope.launch {
             _moodTracksState.value = UiState.Loading
             try {
-                val tracks = extractor.searchSongs(genre.query)
+                val tracks = extractor.searchSongsPage(genre.query, targetPages = 2).tracks
                 _moodTracksState.value = UiState.Success(tracks)
             } catch (e: CancellationException) {
                 throw e
@@ -231,6 +242,8 @@ class SonoraViewModel(
         _searchQuery.value = query
         searchJob?.cancel()
         if (query.isBlank()) {
+            _searchContinuation.value = null
+            _isLoadingMoreSearch.value = false
             _searchResultsState.value = UiState.Success(emptyList())
             return
         }
@@ -250,17 +263,47 @@ class SonoraViewModel(
     }
 
     private suspend fun executeSearch(query: String, saveHistory: Boolean) {
+        _searchContinuation.value = null
+        _isLoadingMoreSearch.value = false
         _searchResultsState.value = UiState.Loading
         try {
             if (saveHistory) {
                 settingsDataStore.addRecentSearch(query)
             }
-            val results = extractor.searchSongs(query)
-            _searchResultsState.value = UiState.Success(results)
+            val page = extractor.searchSongsPage(query, continuationToken = null, targetPages = 3)
+            _searchContinuation.value = page.continuationToken
+            _searchResultsState.value = UiState.Success(page.tracks)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             _searchResultsState.value = UiState.Error("No se pudo completar la búsqueda.")
+        }
+    }
+
+    fun loadMoreSearchResults() {
+        val token = _searchContinuation.value
+        val query = _searchQuery.value.trim()
+        if (token.isNullOrBlank() || query.isBlank() || _isLoadingMoreSearch.value) return
+        val currentTracks = (_searchResultsState.value as? UiState.Success)?.data ?: return
+
+        viewModelScope.launch {
+            _isLoadingMoreSearch.value = true
+            try {
+                val nextPage = extractor.searchSongsPage(
+                    query = query,
+                    continuationToken = token,
+                    targetPages = 1
+                )
+                val merged = (currentTracks + nextPage.tracks).distinctBy { it.videoId }
+                _searchResultsState.value = UiState.Success(merged)
+                _searchContinuation.value = nextPage.continuationToken
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Load more search failed: ${e.message}")
+            } finally {
+                _isLoadingMoreSearch.value = false
+            }
         }
     }
 

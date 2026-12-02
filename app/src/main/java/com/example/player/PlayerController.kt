@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -77,6 +78,7 @@ class PlayerController(
     private var sleepTimerJob: Job? = null
 
     private var currentQuality: AudioQuality = AudioQuality.HIGH
+    private var fallbackTriedForVideoId: String? = null
     var onTrackPlayedListener: ((Track) -> Unit)? = null
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
@@ -106,6 +108,7 @@ class PlayerController(
                 startPositionTicker()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to connect MediaController", e)
+                controllerFuture = null
             }
         }, ContextCompat.getMainExecutor(appContext))
     }
@@ -120,6 +123,7 @@ class PlayerController(
                 _uiState.update {
                     it.copy(
                         isBuffering = playbackState == Player.STATE_BUFFERING,
+                        isResolvingStream = if (playbackState == Player.STATE_READY) false else it.isResolvingStream,
                         durationMs = player.duration.takeIf { d -> d > 0 }
                             ?: ((it.currentTrack?.durationSeconds ?: 0L) * 1000L)
                     )
@@ -130,12 +134,25 @@ class PlayerController(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val activeTrack = _uiState.value.currentTrack
+                val failingMediaId = mediaController?.currentMediaItem?.mediaId
+                if (activeTrack != null && failingMediaId != null && failingMediaId != activeTrack.videoId) {
+                    Log.d(TAG, "Ignoring stale error from outgoing mediaId=$failingMediaId")
+                    return
+                }
+                val isOffline = _uiState.value.isCurrentTrackOffline
+                if (activeTrack != null && !isOffline && fallbackTriedForVideoId != activeTrack.videoId) {
+                    fallbackTriedForVideoId = activeTrack.videoId
+                    Log.w(TAG, "ExoPlayer error (${error.errorCodeName}) on ${activeTrack.videoId}; retrying via fallback")
+                    retryCurrentTrackWithFallback(activeTrack)
+                    return
+                }
                 Log.e(TAG, "ExoPlayer error: ${error.errorCodeName}", error)
                 _uiState.update {
                     it.copy(
                         isBuffering = false,
                         isResolvingStream = false,
-                        errorMessage = "Error de reproducción: intenta de nuevo o elige otra pista."
+                        errorMessage = "No se pudo reproducir \"${activeTrack?.title ?: "esta canción"}\" desde tu red."
                     )
                 }
             }
@@ -144,6 +161,9 @@ class PlayerController(
 
     fun playTrack(track: Track, queueContext: List<Track> = listOf(track)) {
         connect()
+        fallbackTriedForVideoId = null
+        mediaController?.stop()
+        mediaController?.clearMediaItems()
         val effectiveQueue = if (queueContext.any { it.videoId == track.videoId }) {
             queueContext
         } else {
@@ -176,6 +196,9 @@ class PlayerController(
     fun playIndex(index: Int) {
         val state = _uiState.value
         val target = state.queue.getOrNull(index) ?: return
+        fallbackTriedForVideoId = null
+        mediaController?.stop()
+        mediaController?.clearMediaItems()
         _uiState.update {
             it.copy(
                 currentTrack = target,
@@ -193,17 +216,40 @@ class PlayerController(
     }
 
     fun addToQueueNext(track: Track) {
-        _uiState.update { state ->
-            if (state.currentTrack == null) {
-                return@update state
-            }
-            val mutable = state.queue.filterNot { it.videoId == track.videoId }.toMutableList()
-            val insertAt = (state.currentIndex + 1).coerceIn(0, mutable.size)
-            mutable.add(insertAt, track)
-            state.copy(queue = mutable)
-        }
-        if (_uiState.value.currentTrack == null) {
+        val hadTrack = _uiState.value.currentTrack != null
+        if (!hadTrack) {
             playTrack(track)
+            return
+        }
+        _uiState.update { state ->
+            val current = state.currentTrack ?: return@update state
+            if (current.videoId == track.videoId) return@update state
+            val mutable = state.queue.filterNot { it.videoId == track.videoId }.toMutableList()
+            val newCurrentIdx = mutable.indexOfFirst { it.videoId == current.videoId }.coerceAtLeast(0)
+            val insertAt = (newCurrentIdx + 1).coerceIn(0, mutable.size)
+            mutable.add(insertAt, track)
+            state.copy(queue = mutable, currentIndex = newCurrentIdx)
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        _uiState.update { state ->
+            if (index !in state.queue.indices || index == state.currentIndex) return@update state
+            val mutable = state.queue.toMutableList()
+            mutable.removeAt(index)
+            val adjustedCurrentIdx = if (index < state.currentIndex) {
+                (state.currentIndex - 1).coerceAtLeast(0)
+            } else {
+                state.currentIndex
+            }
+            state.copy(queue = mutable, currentIndex = adjustedCurrentIdx)
+        }
+    }
+
+    fun clearUpcomingQueue() {
+        _uiState.update { state ->
+            val current = state.currentTrack ?: return@update state
+            state.copy(queue = listOf(current), currentIndex = 0)
         }
     }
 
@@ -212,10 +258,17 @@ class PlayerController(
         if (ctrl.isPlaying) {
             ctrl.pause()
         } else {
-            if (ctrl.playbackState == Player.STATE_IDLE && _uiState.value.currentTrack != null) {
-                _uiState.value.currentTrack?.let { startResolvingAndPlaying(it) }
-            } else {
-                ctrl.play()
+            when (ctrl.playbackState) {
+                Player.STATE_IDLE -> {
+                    _uiState.value.currentTrack?.let { startResolvingAndPlaying(it) }
+                }
+                Player.STATE_ENDED -> {
+                    ctrl.seekTo(0L)
+                    ctrl.play()
+                }
+                else -> {
+                    ctrl.play()
+                }
             }
         }
     }
@@ -317,86 +370,59 @@ class PlayerController(
         resolveJob?.cancel()
         resolveJob = scope.launch {
             try {
-                // 1. Offline local file priority
                 val localUri = downloadManager.getLocalUriIfAvailable(track.videoId)
-                val resolvedUri: Uri
-                val isOffline: Boolean
-
                 if (localUri != null) {
-                    resolvedUri = localUri
-                    isOffline = true
-                } else {
-                    val quality = runCatching {
-                        settingsDataStore.preferencesFlow.first().audioQuality
-                    }.getOrDefault(currentQuality)
-                    when (
-                        val extraction = extractor.extractAudioStreamDetailed(
-                            videoId = track.videoId,
-                            quality = quality,
-                            trackTitle = track.title,
-                            trackArtist = track.artist,
-                            trackDurationSeconds = track.durationSeconds
-                        )
-                    ) {
-                        is StreamExtractionResult.Success -> {
-                            resolvedUri = Uri.parse(extraction.stream.url)
+                    prepareAndPlayMediaItem(
+                        track = track,
+                        uri = localUri,
+                        mimeType = "",
+                        isHls = false,
+                        isOffline = true
+                    )
+                    return@launch
+                }
+
+                val quality = runCatching {
+                    settingsDataStore.preferencesFlow.first().audioQuality
+                }.getOrDefault(currentQuality)
+
+                when (
+                    val extraction = extractor.extractAudioStreamDetailed(
+                        videoId = track.videoId,
+                        quality = quality,
+                        trackTitle = track.title,
+                        trackArtist = track.artist,
+                        trackDurationSeconds = track.durationSeconds
+                    )
+                ) {
+                    is StreamExtractionResult.Success -> {
+                        prepareAndPlayMediaItem(
+                            track = track,
+                            uri = Uri.parse(extraction.stream.url),
+                            mimeType = extraction.stream.mimeType,
+                            isHls = extraction.stream.isHls,
                             isOffline = false
+                        )
+                    }
+                    is StreamExtractionResult.Unavailable -> {
+                        _uiState.update {
+                            it.copy(
+                                isResolvingStream = false,
+                                isBuffering = false,
+                                errorMessage = "Audio no disponible para \"${track.title}\": ${extraction.message}"
+                            )
                         }
-                        is StreamExtractionResult.Unavailable -> {
-                            _uiState.update {
-                                it.copy(
-                                    isResolvingStream = false,
-                                    isBuffering = false,
-                                    errorMessage = "Audio no disponible para \"${track.title}\": ${extraction.message}"
-                                )
-                            }
-                            return@launch
-                        }
-                        is StreamExtractionResult.NetworkError -> {
-                            _uiState.update {
-                                it.copy(
-                                    isResolvingStream = false,
-                                    isBuffering = false,
-                                    errorMessage = extraction.message
-                                )
-                            }
-                            return@launch
+                    }
+                    is StreamExtractionResult.NetworkError -> {
+                        _uiState.update {
+                            it.copy(
+                                isResolvingStream = false,
+                                isBuffering = false,
+                                errorMessage = extraction.message
+                            )
                         }
                     }
                 }
-
-                // Wait briefly for MediaController if just started
-                var attempts = 0
-                while (mediaController == null && attempts < 20) {
-                    delay(100L)
-                    attempts++
-                }
-                val ctrl = mediaController ?: return@launch
-
-                val metadata = MediaMetadata.Builder()
-                    .setTitle(track.title)
-                    .setArtist(track.artist)
-                    .setArtworkUri(Uri.parse(track.bestThumbnailUrl))
-                    .build()
-
-                val mediaItem = MediaItem.Builder()
-                    .setMediaId(track.videoId)
-                    .setUri(resolvedUri)
-                    .setMediaMetadata(metadata)
-                    .build()
-
-                ctrl.setMediaItem(mediaItem)
-                ctrl.prepare()
-                ctrl.play()
-
-                _uiState.update {
-                    it.copy(
-                        isResolvingStream = false,
-                        isCurrentTrackOffline = isOffline,
-                        errorMessage = null
-                    )
-                }
-                onTrackPlayedListener?.invoke(track)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -410,6 +436,132 @@ class PlayerController(
                 }
             }
         }
+    }
+
+    private fun retryCurrentTrackWithFallback(track: Track) {
+        resolveJob?.cancel()
+        resolveJob = scope.launch {
+            _uiState.update {
+                it.copy(
+                    isResolvingStream = true,
+                    isBuffering = true,
+                    errorMessage = null
+                )
+            }
+            try {
+                val quality = runCatching {
+                    settingsDataStore.preferencesFlow.first().audioQuality
+                }.getOrDefault(currentQuality)
+                when (
+                    val extraction = extractor.extractAudioStreamFallbackOnly(
+                        videoId = track.videoId,
+                        quality = quality,
+                        trackTitle = track.title,
+                        trackArtist = track.artist,
+                        trackDurationSeconds = track.durationSeconds
+                    )
+                ) {
+                    is StreamExtractionResult.Success -> {
+                        prepareAndPlayMediaItem(
+                            track = track,
+                            uri = Uri.parse(extraction.stream.url),
+                            mimeType = extraction.stream.mimeType,
+                            isHls = extraction.stream.isHls,
+                            isOffline = false
+                        )
+                    }
+                    is StreamExtractionResult.Unavailable -> {
+                        _uiState.update {
+                            it.copy(
+                                isResolvingStream = false,
+                                isBuffering = false,
+                                errorMessage = extraction.message
+                            )
+                        }
+                    }
+                    is StreamExtractionResult.NetworkError -> {
+                        _uiState.update {
+                            it.copy(
+                                isResolvingStream = false,
+                                isBuffering = false,
+                                errorMessage = extraction.message
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Fallback recovery failed", e)
+                _uiState.update {
+                    it.copy(
+                        isResolvingStream = false,
+                        isBuffering = false,
+                        errorMessage = "No se pudo reproducir desde tu red Wi-Fi."
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun prepareAndPlayMediaItem(
+        track: Track,
+        uri: Uri,
+        mimeType: String,
+        isHls: Boolean,
+        isOffline: Boolean
+    ) {
+        var attempts = 0
+        while (mediaController == null && attempts < 40) {
+            delay(100L)
+            attempts++
+        }
+        val ctrl = mediaController ?: run {
+            _uiState.update {
+                it.copy(
+                    isResolvingStream = false,
+                    isBuffering = false,
+                    errorMessage = "No se pudo iniciar el servicio de audio."
+                )
+            }
+            return
+        }
+        if (_uiState.value.currentTrack?.videoId != track.videoId) return
+
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setArtworkUri(Uri.parse(track.bestThumbnailUrl))
+            .build()
+
+        val itemBuilder = MediaItem.Builder()
+            .setMediaId(track.videoId)
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+
+        if (!isOffline) {
+            val resolvedMime = when {
+                isHls -> MimeTypes.APPLICATION_M3U8
+                mimeType.startsWith("audio/") -> mimeType
+                else -> null
+            }
+            if (resolvedMime != null) {
+                itemBuilder.setMimeType(resolvedMime)
+            }
+        }
+
+        ctrl.setMediaItem(itemBuilder.build())
+        ctrl.prepare()
+        ctrl.play()
+
+        _uiState.update {
+            it.copy(
+                isResolvingStream = false,
+                isCurrentTrackOffline = isOffline,
+                errorMessage = null
+            )
+        }
+        onTrackPlayedListener?.invoke(track)
     }
 
     private fun fetchAutoQueueForTrack(track: Track) {

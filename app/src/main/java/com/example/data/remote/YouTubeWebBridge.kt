@@ -14,6 +14,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellationException
@@ -22,20 +23,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
+import java.io.ByteArrayInputStream
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -279,12 +283,19 @@ class YouTubeMetadataFetcher(private val httpClient: OkHttpClient) {
                 val clientObj = cfg?.optJSONObject("INNERTUBE_CONTEXT")?.optJSONObject("client")
                 val version = clientObj?.optString("clientVersion").orEmpty()
                     .ifBlank { cfg?.optString("INNERTUBE_CONTEXT_CLIENT_VERSION").orEmpty() }
+                    .ifBlank {
+                        Regex(""""INNERTUBE_CONTEXT_CLIENT_VERSION"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1).orEmpty()
+                    }
                     .ifBlank { DEFAULT_WEB_REMIX_VERSION }
                 val visitorData = cfg?.optString("VISITOR_DATA").orEmpty()
                     .ifBlank { clientObj?.optString("visitorData").orEmpty() }
+                    .ifBlank {
+                        Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1).orEmpty()
+                    }
                     .ifBlank { fetchVisitorDataFromApi() }
                 val apiKey = cfg?.optString("INNERTUBE_API_KEY").orEmpty()
                 val jsUrl = Regex(""""jsUrl"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
+                    ?: Regex(""""PLAYER_JS_URL"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
                 val sts = if (!jsUrl.isNullOrBlank()) {
                     fetchStsFromPlayerJs("https://music.youtube.com$jsUrl") ?: DEFAULT_STS
                 } else {
@@ -310,6 +321,29 @@ class YouTubeMetadataFetcher(private val httpClient: OkHttpClient) {
         cachedMetadata = fetched
         cachedAtMs = now
         fetched
+    }
+
+    fun fetchVisitorDataForClient(clientName: String, clientVersion: String): String {
+        return runCatching {
+            val payload = JSONObject().put(
+                "context",
+                JSONObject().put(
+                    "client",
+                    JSONObject()
+                        .put("clientName", clientName)
+                        .put("clientVersion", clientVersion)
+                )
+            )
+            val req = Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching ""
+                val root = JSONObject(resp.body?.string().orEmpty())
+                root.optJSONObject("responseContext")?.optString("visitorData").orEmpty()
+            }
+        }.getOrDefault("")
     }
 
     private fun fetchVisitorDataFromApi(): String {
@@ -457,18 +491,28 @@ private class PoTokenWebViewBridge private constructor(
         webView.settings.apply {
             javaScriptEnabled = true
             userAgentString = YouTubeMetadataFetcher.WEB_UA
-            blockNetworkLoads = true
         }
         webView.addJavascriptInterface(this, JS_INTERFACE)
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(m: ConsoleMessage): Boolean {
-                if (m.message().contains("Uncaught")) {
+                if (!initResumed.get() && m.message().contains("Uncaught")) {
                     failInit(IllegalStateException("BotGuard JS error: ${m.message()}"))
                 }
                 return super.onConsoleMessage(m)
             }
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse {
+                return WebResourceResponse(
+                    "text/plain",
+                    "utf-8",
+                    ByteArrayInputStream(ByteArray(0))
+                )
+            }
+
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 isDead = true
                 val err = IllegalStateException("PoToken WebView renderer gone")
@@ -557,6 +601,9 @@ private class PoTokenWebViewBridge private constructor(
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
                     tokenContinuations[key] = cont
+                    cont.invokeOnCancellation {
+                        tokenContinuations.remove(key)
+                    }
                     webView.evaluateJavascript(
                         """(function() {
                             try {
@@ -674,6 +721,7 @@ private class PoTokenWebViewBridge private constructor(
 
     private fun failInit(err: Throwable) {
         isDead = true
+        popAll().forEach { runCatching { it.resumeWithException(err) } }
         close()
         if (initResumed.compareAndSet(false, true)) {
             runCatching { initContinuation.resumeWithException(err) }
@@ -683,6 +731,8 @@ private class PoTokenWebViewBridge private constructor(
     fun close() {
         if (closed) return
         closed = true
+        val err = IllegalStateException("PoToken WebView closed")
+        popAll().forEach { runCatching { it.resumeWithException(err) } }
         scope.cancel()
         val destroy = {
             runCatching {
@@ -708,6 +758,9 @@ private class PoTokenWebViewBridge private constructor(
                     suspendCancellableCoroutine { cont ->
                         val bridge = PoTokenWebViewBridge(context, httpClient, cont)
                         created = bridge
+                        cont.invokeOnCancellation {
+                            Handler(Looper.getMainLooper()).post { bridge.close() }
+                        }
                         bridge.start()
                     }
                 }
@@ -808,28 +861,27 @@ class YouTubeCipherDeobfuscator(
         loadedJsUrl = null
 
         val fullUrl = if (jsUrl.startsWith("http")) jsUrl else "https://music.youtube.com$jsUrl"
-        val playerJs = withContext(Dispatchers.IO) {
-            val req = Request.Builder().url(fullUrl).header("User-Agent", YouTubeMetadataFetcher.WEB_UA).build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+        val (playerJs, configs) = coroutineScope {
+            val jsDeferred = async(Dispatchers.IO) {
+                val req = Request.Builder().url(fullUrl).header("User-Agent", YouTubeMetadataFetcher.WEB_UA).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                }
             }
+            val cfgDeferred = async(Dispatchers.IO) {
+                withTimeoutOrNull(3_000L) { loadRemotePlayerConfigs() }.orEmpty()
+            }
+            jsDeferred.await() to cfgDeferred.await()
         }
         if (playerJs.isBlank()) return null
 
-        val configs = loadRemotePlayerConfigs()
         val hash = Regex("""/player/([a-f0-9]{8})/""").find(fullUrl)?.groupValues?.getOrNull(1)
         val entry = hash?.let { configs[it] }
         val exports = buildExportStatements(playerJs, entry)
         if (exports.isEmpty()) return null
 
         val modifiedJs = injectExports(playerJs, exports)
-        val cacheDir = withContext(Dispatchers.IO) {
-            File(context.cacheDir, "sonora_cipher").apply {
-                mkdirs()
-                File(this, "player.js").writeText(modifiedJs)
-            }
-        }
-        return CipherWebViewBridge.create(context.applicationContext, cacheDir).also {
+        return CipherWebViewBridge.create(context.applicationContext, modifiedJs).also {
             cipherWebView = it
             loadedJsUrl = jsUrl
         }
@@ -959,22 +1011,42 @@ private class CipherWebViewBridge private constructor(
     @Volatile var isDead: Boolean = false
     @Volatile private var closed = false
 
+    private var injectedJsBytes: ByteArray = ByteArray(0)
+
     init {
         webView.settings.apply {
             javaScriptEnabled = true
-            allowFileAccess = true
-            blockNetworkLoads = true
+            userAgentString = YouTubeMetadataFetcher.WEB_UA
         }
         webView.addJavascriptInterface(this, "CipherBridge")
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(m: ConsoleMessage): Boolean {
-                if (m.message().contains("Uncaught") && initResumed.compareAndSet(false, true)) {
-                    runCatching { initContinuation.resumeWithException(IllegalStateException(m.message())) }
-                }
                 return super.onConsoleMessage(m)
             }
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse {
+                val url = request?.url?.toString().orEmpty()
+                if (url.endsWith("/sonora_player.js")) {
+                    return WebResourceResponse(
+                        "application/javascript",
+                        "utf-8",
+                        200,
+                        "OK",
+                        mapOf("Access-Control-Allow-Origin" to "*"),
+                        ByteArrayInputStream(injectedJsBytes)
+                    )
+                }
+                return WebResourceResponse(
+                    "text/plain",
+                    "utf-8",
+                    ByteArrayInputStream(ByteArray(0))
+                )
+            }
+
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 isDead = true
                 val err = IllegalStateException("Cipher WebView crashed")
@@ -995,7 +1067,8 @@ private class CipherWebViewBridge private constructor(
         }
     }
 
-    private fun loadFromDir(dir: File) {
+    private fun loadPlayerJs(modifiedJs: String) {
+        injectedJsBytes = modifiedJs.toByteArray(Charsets.UTF_8)
         val html = """
             <!DOCTYPE html><html><head>
             <script>
@@ -1024,10 +1097,10 @@ private class CipherWebViewBridge private constructor(
                 }
             }
             </script>
-            <script src="player.js" onload="CipherBridge.onLoaded()" onerror="CipherBridge.onLoadErr('load_failed')"></script>
+            <script src="https://music.youtube.com/sonora_player.js" onload="CipherBridge.onLoaded()" onerror="CipherBridge.onLoadErr('load_failed')"></script>
             </head><body></body></html>
         """.trimIndent()
-        webView.loadDataWithBaseURL("file://${dir.absolutePath}/", html, "text/html", "utf-8", null)
+        webView.loadDataWithBaseURL("https://music.youtube.com/", html, "text/html", "utf-8", null)
     }
 
     @JavascriptInterface
@@ -1050,6 +1123,7 @@ private class CipherWebViewBridge private constructor(
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 sigContinuations[id] = cont
+                cont.invokeOnCancellation { sigContinuations.remove(id) }
                 webView.evaluateJavascript("runSig($escaped, \"$id\");", null)
             }
         }
@@ -1061,6 +1135,7 @@ private class CipherWebViewBridge private constructor(
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 nContinuations[id] = cont
+                cont.invokeOnCancellation { nContinuations.remove(id) }
                 webView.evaluateJavascript("runN($escaped, \"$id\");", null)
             }
         }
@@ -1092,6 +1167,15 @@ private class CipherWebViewBridge private constructor(
     fun close() {
         if (closed) return
         closed = true
+        val err = IllegalStateException("Cipher WebView closed")
+        synchronized(sigContinuations) {
+            sigContinuations.values.forEach { runCatching { it.resumeWithException(err) } }
+            sigContinuations.clear()
+        }
+        synchronized(nContinuations) {
+            nContinuations.values.forEach { runCatching { it.resumeWithException(err) } }
+            nContinuations.clear()
+        }
         val destroy = {
             runCatching {
                 webView.clearHistory()
@@ -1105,14 +1189,17 @@ private class CipherWebViewBridge private constructor(
     }
 
     companion object {
-        suspend fun create(context: Context, dir: File): CipherWebViewBridge {
+        suspend fun create(context: Context, modifiedJs: String): CipherWebViewBridge {
             var created: CipherWebViewBridge? = null
             return try {
                 withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine { cont ->
                         val wv = CipherWebViewBridge(context, cont)
                         created = wv
-                        wv.loadFromDir(dir)
+                        cont.invokeOnCancellation {
+                            Handler(Looper.getMainLooper()).post { wv.close() }
+                        }
+                        wv.loadPlayerJs(modifiedJs)
                     }
                 }
             } catch (e: Exception) {

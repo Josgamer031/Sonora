@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,12 +25,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -73,6 +79,9 @@ fun ExploreScreen(
     onAddToQueueNext: (Track) -> Unit,
     onDownloadTrack: (Track) -> Unit,
     onDeleteDownload: (String) -> Unit,
+    hasMoreResults: Boolean = false,
+    isLoadingMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
     bottomContentPadding: Dp
 ) {
     val focusManager = LocalFocusManager.current
@@ -92,7 +101,7 @@ fun ExploreScreen(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onQueryChange,
-            placeholder = { Text("Buscar canciones, artistas o álbumes...") },
+            placeholder = { Text("Buscar canciones o artistas...") },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Rounded.Search,
@@ -167,7 +176,10 @@ fun ExploreScreen(
                             ) {
                                 recentSearches.forEach { term ->
                                     AssistChip(
-                                        onClick = { onSubmitSearch(term) },
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            onSubmitSearch(term)
+                                        },
                                         label = { Text(term) },
                                         leadingIcon = {
                                             Icon(
@@ -200,7 +212,10 @@ fun ExploreScreen(
                         pair.forEach { genre ->
                             GenreBrowseCard(
                                 genre = genre,
-                                onClick = { onSubmitSearch(genre.query) },
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    onSubmitSearch(genre.query)
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -223,7 +238,7 @@ fun ExploreScreen(
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "Buscando en YouTube Music...",
+                                text = "Buscando canciones...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -237,11 +252,19 @@ fun ExploreScreen(
                             .fillMaxSize()
                             .padding(24.dp)
                     ) {
-                        Text(
-                            text = searchResultsState.message,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.error
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = searchResultsState.message,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(onClick = { onSubmitSearch(searchQuery) }) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Reintentar")
+                            }
+                        }
                     }
                 }
                 is UiState.Success -> {
@@ -262,7 +285,7 @@ fun ExploreScreen(
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "Sin resultados para \"$searchQuery\"",
+                                    text = "Sin canciones para \"$searchQuery\"",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -278,6 +301,48 @@ fun ExploreScreen(
                             ),
                             modifier = Modifier.fillMaxSize()
                         ) {
+                            item(key = "search_summary") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "${tracks.size} canciones",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(
+                                            onClick = {
+                                                val shuffled = tracks.shuffled()
+                                                onPlayTrack(shuffled.first(), shuffled)
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Shuffle,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Aleatorio")
+                                        }
+                                        TextButton(
+                                            onClick = { onPlayTrack(tracks.first(), tracks) }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Todo")
+                                        }
+                                    }
+                                }
+                            }
                             items(tracks, key = { "search_${it.videoId}" }) { track ->
                                 TrackRowItem(
                                     track = track,
@@ -292,6 +357,30 @@ fun ExploreScreen(
                                     onDownloadClick = { onDownloadTrack(track) },
                                     onDeleteDownloadClick = { onDeleteDownload(track.videoId) }
                                 )
+                            }
+                            if (hasMoreResults || isLoadingMore) {
+                                item(key = "search_load_more") {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 12.dp)
+                                    ) {
+                                        if (isLoadingMore) {
+                                            CircularProgressIndicator(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = onLoadMore,
+                                                modifier = Modifier.testTag("load_more_search_button")
+                                            ) {
+                                                Text("Cargar más canciones")
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

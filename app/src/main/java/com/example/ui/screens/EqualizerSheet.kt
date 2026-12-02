@@ -34,6 +34,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -181,12 +182,31 @@ fun EqualizerBottomSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             // Presets
-            Text(
-                text = "Perfiles acústicos",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Perfiles acústicos",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val flatPreset = state.presets.firstOrNull()
+                if (flatPreset != null) {
+                    TextButton(
+                        onClick = {
+                            onSelectPreset(flatPreset)
+                            onBassBoostChange(0)
+                            onVirtualizerChange(0)
+                        },
+                        enabled = state.isEnabled
+                    ) {
+                        Text("Restablecer")
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
             LazyRow(
                 contentPadding = PaddingValues(end = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -195,6 +215,7 @@ fun EqualizerBottomSheet(
                     FilterChip(
                         selected = state.selectedPreset == preset.name,
                         onClick = { onSelectPreset(preset) },
+                        enabled = state.isEnabled,
                         label = { Text(preset.name) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,

@@ -26,16 +26,20 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -62,6 +66,7 @@ import com.example.ui.components.TrackRowItem
 import com.example.ui.viewmodel.UiState
 import java.util.Calendar
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     userName: String?,
@@ -94,12 +99,23 @@ fun HomeScreen(
         }
     }
 
-    LazyColumn(
-        contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
+    val isRefreshing = homeState is UiState.Loading
+
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            if (selectedMoodId == "all") onRetryHome() else onSelectMood(selectedMoodId)
+        },
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        LazyColumn(
+            contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
         // Top header bar
         item {
             Row(
@@ -125,6 +141,18 @@ fun HomeScreen(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(
+                        onClick = onRetryHome,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Actualizar inicio",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     IconButton(
                         onClick = onOpenEqualizer,
                         modifier = Modifier
@@ -215,14 +243,45 @@ fun HomeScreen(
                     }
                 }
                 is UiState.Success -> {
-                    items(moodTracksState.data, key = { "mood_${it.videoId}" }) { track ->
+                    val moodTracks = moodTracksState.data
+                    if (moodTracks.isNotEmpty()) {
+                        item(key = "mood_actions") {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                            ) {
+                                Button(
+                                    onClick = { onPlayTrack(moodTracks.first(), moodTracks) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Reproducir (${moodTracks.size})")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val shuffled = moodTracks.shuffled()
+                                        onPlayTrack(shuffled.first(), shuffled)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Aleatorio")
+                                }
+                            }
+                        }
+                    }
+                    items(moodTracks, key = { "mood_${it.videoId}" }) { track ->
                         TrackRowItem(
                             track = track,
                             isCurrentTrack = playbackState.currentTrack?.videoId == track.videoId,
                             isPlaying = playbackState.isPlaying,
                             isFavorite = track.videoId in favoriteVideoIds,
                             downloadEntry = downloadsMap[track.videoId],
-                            onPlayClick = { onPlayTrack(track, moodTracksState.data) },
+                            onPlayClick = { onPlayTrack(track, moodTracks) },
                             onToggleFavorite = { onToggleFavorite(track) },
                             onAddToPlaylist = { onAddToPlaylist(track) },
                             onAddToQueueNext = { onAddToQueueNext(track) },
@@ -246,6 +305,10 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .height(152.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable(enabled = heroQueue.isNotEmpty()) {
+                        onPlayTrack(heroQueue.first(), heroQueue)
+                    }
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Image(
@@ -299,7 +362,7 @@ fun HomeScreen(
                                 color = Color.White
                             )
                             Text(
-                                text = "Audio continuo extraído de YouTube sin pausas comerciales",
+                                text = "Solo canciones · Audio continuo sin anuncios",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.82f),
                                 maxLines = 1,
@@ -397,7 +460,7 @@ fun HomeScreen(
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Cargando música de YouTube...",
+                                text = "Cargando canciones...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -471,6 +534,7 @@ fun HomeScreen(
                     }
                 }
             }
+        }
         }
     }
 }

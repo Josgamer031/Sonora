@@ -11,6 +11,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
@@ -213,6 +215,8 @@ fun SonoraAuthenticatedApp(currentUser: FirebaseUser) {
     val moodTracksState by viewModel.moodTracksState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResultsState by viewModel.searchResultsState.collectAsStateWithLifecycle()
+    val hasMoreSearchResults by viewModel.hasMoreSearchResults.collectAsStateWithLifecycle()
+    val isLoadingMoreSearch by viewModel.isLoadingMoreSearch.collectAsStateWithLifecycle()
     val userPrefs by viewModel.userPreferences.collectAsStateWithLifecycle()
     val playlistsState by viewModel.playlistsState.collectAsStateWithLifecycle()
     val favoritesState by viewModel.favoritesState.collectAsStateWithLifecycle()
@@ -281,6 +285,7 @@ fun SonoraAuthenticatedApp(currentUser: FirebaseUser) {
                                 isFavorite = currentTrack.videoId in favoriteVideoIds,
                                 onBarClick = { showNowPlaying = true },
                                 onPlayPauseClick = { viewModel.playerController.togglePlayPause() },
+                                onSkipNextClick = { viewModel.playerController.skipNext() },
                                 onToggleFavorite = {
                                     viewModel.toggleFavorite(
                                         currentTrack,
@@ -446,6 +451,9 @@ fun SonoraAuthenticatedApp(currentUser: FirebaseUser) {
                                     onAddToQueueNext = viewModel::addToQueueNext,
                                     onDownloadTrack = viewModel::downloadTrack,
                                     onDeleteDownload = viewModel::deleteDownload,
+                                    hasMoreResults = hasMoreSearchResults,
+                                    isLoadingMore = isLoadingMoreSearch,
+                                    onLoadMore = viewModel::loadMoreSearchResults,
                                     bottomContentPadding = if (isWideScreen) bottomMiniPlayerSpacer else 0.dp
                                 )
                             }
@@ -484,6 +492,7 @@ fun SonoraAuthenticatedApp(currentUser: FirebaseUser) {
                             isFavorite = currentTrack.videoId in favoriteVideoIds,
                             onBarClick = { showNowPlaying = true },
                             onPlayPauseClick = { viewModel.playerController.togglePlayPause() },
+                            onSkipNextClick = { viewModel.playerController.skipNext() },
                             onToggleFavorite = {
                                 viewModel.toggleFavorite(
                                     currentTrack,
@@ -502,8 +511,8 @@ fun SonoraAuthenticatedApp(currentUser: FirebaseUser) {
         // Full-Screen Now Playing Overlay
         AnimatedVisibility(
             visible = showNowPlaying && playbackState.currentTrack != null,
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it }
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut()
         ) {
             val currentTrack = playbackState.currentTrack
             if (currentTrack != null) {
@@ -528,6 +537,9 @@ fun SonoraAuthenticatedApp(currentUser: FirebaseUser) {
                     onAddToPlaylist = { trackToSaveToPlaylist = currentTrack },
                     onOpenEqualizer = { showEqualizer = true },
                     onSelectQueueIndex = { idx -> viewModel.playerController.playIndex(idx) },
+                    onRemoveQueueIndex = { idx -> viewModel.playerController.removeFromQueue(idx) },
+                    onClearUpcomingQueue = { viewModel.playerController.clearUpcomingQueue() },
+                    onRetryPlayback = { viewModel.playTrack(currentTrack, playbackState.queue) },
                     onSetSleepTimer = { mins -> viewModel.playerController.setSleepTimer(mins) }
                 )
             }

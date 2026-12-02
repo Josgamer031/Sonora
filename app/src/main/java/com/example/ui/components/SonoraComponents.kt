@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -203,6 +205,18 @@ fun TrackRowItem(
                     )
                 }
             }
+            DownloadStatus.FAILED.name -> {
+                IconButton(
+                    onClick = onDownloadClick,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Reintentar descarga",
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
             else -> {
                 IconButton(
                     onClick = onDownloadClick,
@@ -356,6 +370,7 @@ fun MiniPlayerBar(
     isFavorite: Boolean,
     onBarClick: () -> Unit,
     onPlayPauseClick: () -> Unit,
+    onSkipNextClick: () -> Unit = {},
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -480,6 +495,24 @@ fun MiniPlayerBar(
                             )
                         }
                     }
+                }
+
+                IconButton(
+                    onClick = onSkipNextClick,
+                    enabled = playbackState.queue.size > 1,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("mini_player_skip_next")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Siguiente canción",
+                        tint = if (playbackState.queue.size > 1) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        }
+                    )
                 }
             }
 

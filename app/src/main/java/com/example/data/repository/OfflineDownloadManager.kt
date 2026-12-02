@@ -16,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -30,6 +32,7 @@ class OfflineDownloadManager(
     private val appContext = context.applicationContext
     private val downloadsDir = File(appContext.filesDir, "downloads").apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadSemaphore = Semaphore(2)
 
     val allDownloads: Flow<List<DownloadedTrackEntity>> = dao.observeAllDownloads()
     val completedDownloads: Flow<List<DownloadedTrackEntity>> = dao.observeCompletedDownloads()
@@ -43,7 +46,9 @@ class OfflineDownloadManager(
 
     fun downloadTrack(track: Track, quality: AudioQuality = AudioQuality.HIGH) {
         scope.launch {
-            performDownload(track, quality)
+            downloadSemaphore.withPermit {
+                performDownload(track, quality)
+            }
         }
     }
 
@@ -52,7 +57,9 @@ class OfflineDownloadManager(
             tracks.forEach { track ->
                 val existing = dao.getByVideoId(track.videoId)
                 if (existing?.status != DownloadStatus.COMPLETED.name) {
-                    performDownload(track, quality)
+                    downloadSemaphore.withPermit {
+                        performDownload(track, quality)
+                    }
                 }
             }
         }
